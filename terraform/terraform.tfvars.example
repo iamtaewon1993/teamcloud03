@@ -1,0 +1,15 @@
+# [필수 수정 1] 본인 소유의 도메인 (Route 53 호스팅 영역에 등록된 도메인)
+domain_name = "본인도메인"
+
+# [필수 수정 2] 미국 동부(us-east-1) 리전에서 발급받은 ACM 인증서 ARN
+acm_cert_arn_us_east_1 = "arn:aws:acm:us-east-1:본인계정ID:certificate/인증서ID"
+
+# [필수 수정 3] RDS 관리자 비밀번호 (8자 이상)
+db_password = "본인설정 비밀번호"
+
+# --- 아래 항목은 기본값 그대로 사용 ---
+project_name     = "Hotel"
+db_username      = "admin"
+secret_key       = "hotel-team-secret-key-2026"
+docker_image     = "iamtaewon/hotel-web:v2"
+desired_capacity = 2

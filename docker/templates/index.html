@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CLOUD HOTEL</title>
+    <!-- Flatpickr 기간 선택 달력 CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; color: #333; background-color: #f8f9fa; }
+
+        header {
+            position: absolute;
+            top: 0; left: 0; right: 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 40px;
+            color: #fff;
+            z-index: 10;
+        }
+        .nav-logo { font-size: 1.2rem; font-weight: 700; letter-spacing: 2px; }
+        .nav-links { display: flex; align-items: center; gap: 15px; font-size: 0.9rem; }
+        .nav-links button, .nav-links a {
+            background: transparent;
+            border: 1px solid rgba(255,255,255,0.6);
+            color: #fff;
+            padding: 7px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            text-decoration: none;
+            font-size: 0.85rem;
+            transition: background 0.2s;
+        }
+        .nav-links button:hover, .nav-links a:hover { background: rgba(255,255,255,0.2); }
+
+        /* 알림 메시지 (5초 뒤 부드럽게 사라짐) */
+        .flash-container {
+            position: fixed;
+            top: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
+            width: 90%;
+            max-width: 500px;
+        }
+        .flash {
+            background: rgba(26, 32, 44, 0.92);
+            color: #fff;
+            padding: 12px 20px;
+            border-radius: 6px;
+            margin-bottom: 10px;
+            text-align: center;
+            font-size: 0.9rem;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+            transition: opacity 0.5s ease;
+        }
+        .flash.fade-out { opacity: 0; }
+
+        .hero {
+            height: 100vh;
+            min-height: 600px;
+            background: linear-gradient(rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.45)),
+                        url('/static/images/hero.jpg') center/cover no-repeat;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            padding: 0 20px;
+            color: #fff;
+        }
+        .hotel-title { font-size: 4rem; font-weight: 300; letter-spacing: 12px; margin-bottom: 12px; }
+        .hotel-subtitle { font-size: 1rem; font-weight: 300; letter-spacing: 3px; color: #cbd5e0; margin-bottom: 50px; }
+
+        .booking-bar {
+            background: #fff;
+            padding: 16px 20px;
+            border-radius: 8px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            width: 100%;
+            max-width: 960px;
+            color: #333;
+        }
+        .booking-field {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            text-align: left;
+            border-right: 1px solid #e2e8f0;
+            padding-right: 15px;
+        }
+        .booking-field.date-field { flex: 1.4; }
+        .booking-field:last-of-type { border-right: none; padding-right: 0; }
+        .booking-field label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            color: #718096;
+            margin-bottom: 6px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .booking-field input, .booking-field select {
+            border: none;
+            outline: none;
+            font-size: 0.95rem;
+            color: #1a202c;
+            background: transparent;
+            width: 100%;
+            cursor: pointer;
+        }
+        .booking-btn {
+            background: #2b6cb0;
+            color: #fff;
+            border: none;
+            padding: 16px 32px;
+            border-radius: 6px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background 0.2s;
+        }
+        .booking-btn:hover { background: #2c5282; }
+
+        .section { max-width: 960px; margin: 60px auto; padding: 0 20px; }
+        .section h2 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+            color: #1a202c;
+            border-bottom: 2px solid #e2e8f0;
+            padding-bottom: 10px;
+        }
+        .section-sub { font-size: 0.9rem; font-weight: 400; color: #718096; margin-left: 10px; }
+
+        .room-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; }
+        .room-card {
+            background: #fff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+        }
+        .room-img { width: 100%; height: 180px; object-fit: cover; display: block; }
+        .room-info { padding: 20px; }
+        .room-card h3 { font-size: 1.2rem; margin-bottom: 8px; }
+        .room-price { color: #2b6cb0; font-weight: 700; margin-bottom: 12px; }
+        .room-stock { font-size: 0.9rem; color: #4a5568; }
+        .sold-out { color: #e53e3e; font-weight: 700; }
+
+        .res-list { list-style: none; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 15px 20px; }
+        .res-list li {
+            padding: 12px 0;
+            border-bottom: 1px solid #edf2f7;
+            font-size: 0.95rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .res-list li:last-child { border-bottom: none; }
+        .cancel-btn {
+            background: #e53e3e;
+            color: #fff;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .cancel-btn:hover { background: #c53030; }
+        .modal-bg {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.6);
+            justify-content: center;
+            align-items: center;
+            z-index: 200;
+        }
+        .modal-box { background: #fff; padding: 30px; border-radius: 8px; width: 90%; max-width: 360px; position: relative; }
+        .modal-box h3 { margin-bottom: 20px; text-align: center; }
+        .modal-box input { width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid #cbd5e0; border-radius: 4px; }
+        .modal-box button[type="submit"] { width: 100%; padding: 10px; background: #1a202c; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 0.95rem; }
+        .modal-close { position: absolute; top: 12px; right: 15px; background: none; border: none; font-size: 1.2rem; cursor: pointer; color: #718096; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <div class="nav-logo">CLOUD HOTEL</div>
+        <div class="nav-links">
+            {% if session.username %}
+                <span><strong>{{ session.username }}</strong>님</span>
+                <a href="/logout">로그아웃</a>
+            {% else %}
+                <button onclick="openModal('loginModal')">로그인</button>
+                <button onclick="openModal('registerModal')">회원가입</button>
+            {% endif %}
+        </div>
+    </header>
+
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}
+        <div class="flash-container" id="flashContainer">
+          {% for msg in messages %}
+            <div class="flash">{{ msg }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <section class="hero">
+        <h1 class="hotel-title">CLOUD HOTEL</h1>
+        <p class="hotel-subtitle">SEOUL · LUXURY STAY</p>
+
+        <form class="booking-bar" method="POST" action="/reserve" id="bookingForm">
+            <div class="booking-field date-field">
+                <label for="date_range">숙박 기간 (체크인 ~ 체크아웃)</label>
+                <input type="text" id="date_range" placeholder="날짜를 선택하세요" readonly required>
+                <input type="hidden" id="check_in" name="check_in" value="{{ default_in }}">
+                <input type="hidden" id="check_out" name="check_out" value="{{ default_out }}">
+            </div>
+
+            <div class="booking-field">
+                <label for="room_id">객실 선택</label>
+                <select id="room_id" name="room_id" required>
+                    {% for room in rooms %}
+                        <option value="{{ room.id }}" {% if room.available == 0 %}disabled{% endif %}>
+                            {{ room.room_type }} ({{ "{:,}".format(room.price) }}원 / 잔여 {{ room.available }})
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="booking-field">
+                <label for="guests">인원수</label>
+                <select id="guests" name="guests">
+                    <option value="1">성인 1명</option>
+                    <option value="2" selected>성인 2명</option>
+                    <option value="3">성인 3명</option>
+                    <option value="4">성인 4명</option>
+                </select>
+            </div>
+
+            <button type="submit" class="booking-btn">예약하기</button>
+        </form>
+    </section>
+
+    <section class="section">
+        <h2>실시간 객실 현황 <span class="section-sub" id="selectedRangeLabel">({{ default_in }} ~ {{ default_out }} 기준)</span></h2>
+        <div class="room-grid">
+            {% for room in rooms %}
+            <div class="room-card">
+                <img src="/static/images/room-{{ room.id }}.jpg" alt="{{ room.room_type }}" class="room-img">
+                <div class="room-info">
+                    <h3>{{ room.room_type }}</h3>
+                    <div class="room-price">{{ "{:,}".format(room.price) }}원 / 1박</div>
+                    <div class="room-stock" id="room-stock-{{ room.id }}">
+                        {% if room.available > 0 %}
+                            남은 객실: <strong>{{ room.available }}개</strong>
+                        {% else %}
+                            <span class="sold-out">매진</span>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    {% if session.username %}
+    <section class="section">
+        <h2>내 예약 내역</h2>
+        <ul class="res-list">
+            {% for res in reservations %}
+                <li>
+                    <span>[예약번호 #{{ res.id }}] <strong>{{ res.room_type }}</strong> — {{ res.check_in }} ~ {{ res.check_out }} (성인 {{ res.guests }}명)</span>
+                    <form method="POST" action="/cancel/{{ res.id }}" onsubmit="return confirm('정말 이 예약을 취소하시겠습니까?');" style="margin: 0;">
+                        <button type="submit" class="cancel-btn">예약 취소</button>
+                    </form>
+                </li>
+            {% else %}
+                <li>아직 예약 내역이 없습니다.</li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+    <div id="loginModal" class="modal-bg">
+        <div class="modal-box">
+            <button class="modal-close" onclick="closeModal('loginModal')">&times;</button>
+            <h3>로그인</h3>
+            <form method="POST" action="/login">
+                <input type="text" name="username" placeholder="아이디" required>
+                <input type="password" name="password" placeholder="비밀번호" required>
+                <button type="submit">로그인</button>
+            </form>
+        </div>
+    </div>
+
+    <div id="registerModal" class="modal-bg">
+        <div class="modal-box">
+            <button class="modal-close" onclick="closeModal('registerModal')">&times;</button>
+            <h3>회원가입</h3>
+            <form method="POST" action="/register">
+                <input type="text" name="username" placeholder="사용할 아이디" required>
+                <input type="password" name="password" placeholder="비밀번호" required>
+                <button type="submit">가입하기</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Flatpickr JS & 한국어 설정 -->
+    <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
+    <script src="https://cdn.jsdelivr.net/npm/flatpickr/dist/l10n/ko.js"></script>
+    <script>
+        // 1. 모달 제어
+        function openModal(id) { document.getElementById(id).style.display = 'flex'; }
+        function closeModal(id) { document.getElementById(id).style.display = 'none'; }
+        window.onclick = function(e) {
+            if (e.target.classList.contains('modal-bg')) { e.target.style.display = 'none'; }
+        };
+
+        // 2. 알림 메시지 5초 뒤 자동 삭제
+        setTimeout(() => {
+            const flashes = document.querySelectorAll('.flash');
+            flashes.forEach(el => {
+                el.classList.add('fade-out');
+                setTimeout(() => el.remove(), 500);
+            });
+        }, 5000);
+
+        // 3. 기간 선택 달력(Flatpickr) & 실시간 잔여 객실 갱신
+        const defaultIn = "{{ default_in }}";
+        const defaultOut = "{{ default_out }}";
+
+        flatpickr("#date_range", {
+            mode: "range",
+            locale: "ko",
+            minDate: "today",
+            dateFormat: "Y-m-d",
+            defaultDate: [defaultIn, defaultOut],
+            onClose: function(selectedDates, dateStr, instance) {
+                if (selectedDates.length === 2) {
+                    const checkIn = instance.formatDate(selectedDates[0], "Y-m-d");
+                    const checkOut = instance.formatDate(selectedDates[1], "Y-m-d");
+
+                    document.getElementById('check_in').value = checkIn;
+                    document.getElementById('check_out').value = checkOut;
+                    document.getElementById('selectedRangeLabel').textContent = `(${checkIn} ~ ${checkOut} 기준)`;
+
+                    // 선택한 기간의 잔여 객실을 서버에서 조회해 화면 갱신
+                    fetch(`/api/availability?check_in=${checkIn}&check_out=${checkOut}`)
+                        .then(res => res.json())
+                        .then(rooms => {
+                            if (rooms.error) return;
+                            const select = document.getElementById('room_id');
+                            select.innerHTML = '';
+                            rooms.forEach(room => {
+                                const opt = document.createElement('option');
+                                opt.value = room.id;
+                                opt.disabled = room.available === 0;
+                                opt.textContent = `${room.room_type} (${room.price.toLocaleString()}원 / 잔여 ${room.available})`;
+                                select.appendChild(opt);
+
+                                const stockEl = document.getElementById(`room-stock-${room.id}`);
+                                if (stockEl) {
+                                    stockEl.innerHTML = room.available > 0
+                                        ? `남은 객실: <strong>${room.available}개</strong>`
+                                        : `<span class="sold-out">매진</span>`;
+                                }
+                            });
+                        });
+                }
+            }
+        });
+    </script>
+</body>
+</html>

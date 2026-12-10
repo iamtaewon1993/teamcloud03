@@ -1,0 +1,36 @@
+services:
+  db:
+    image: mariadb:10.11
+    container_name: hotel-db
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: hotel_db
+      MYSQL_USER: hotel_user
+      MYSQL_PASSWORD: hotel_pass
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: .
+    container_name: hotel-web
+    volumes:
+      - .:/app
+    ports:
+      - "5000:5000"
+    environment:
+      DB_HOST: db
+      DB_USER: hotel_user
+      DB_PASSWORD: hotel_pass
+      DB_NAME: hotel_db
+      DB_PORT: 3306
+      DB_SSL: "false"
+    depends_on:
+      db:
+        condition: service_healthy
