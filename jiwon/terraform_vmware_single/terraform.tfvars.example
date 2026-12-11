@@ -1,0 +1,34 @@
+# Copy to terraform.tfvars and edit before apply.
+project_name = "Hotel"
+domain_name = "example.shop"
+acm_cert_arn_us_east_1 = "arn:aws:acm:us-east-1:123456789012:certificate/REPLACE"
+db_username = "admin"
+db_password = "REPLACE_DB_PASSWORD"
+secret_key = "REPLACE_RANDOM_SECRET"
+docker_image = "iamtaewon/hotel-web:v2"
+desired_capacity = 2
+alert_email = "your-email@example.com"
+aws_region = "ap-northeast-2"
+name_prefix = "Hotel"
+web_container_name = "hotel-web"
+onprem_grafana_user_name = "Hotel-OnPrem-Grafana-User"
+create_log_groups = true
+attach_cloudwatch_policy = true
+install_web_agent = true
+retain_monitoring_logs = false
+force_destroy_trail_bucket = true
+# Default pattern preserved from the uploaded monitoring code.
+# db_connection_filter_pattern = "\"DB_CONNECTION_FAILED\""
+
+# VMware Workstation: change all paths to your Windows PC.
+vmware_template_vmx = "C:/VMware/Rocky-Template/Rocky-Template.vmx"
+vmware_target_vmx = "C:/VMware/Hotel-Grafana/Hotel-Grafana.vmx"
+vmware_ssh_user = "root"
+vmware_guest_root_password = "soldesk"
+vmware_ssh_private_key = "C:/Users/YOUR_USER/.ssh/id_ed25519"
+# grafana_admin_password: set using TF_VAR_grafana_admin_password or enter at prompt.
+vmware_vmrun = "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe"
+
+# Existing Rocky root password: use TF_VAR_vmware_guest_root_password or enter at prompt.
+
+grafana_admin_password = "adminadminadmin"
