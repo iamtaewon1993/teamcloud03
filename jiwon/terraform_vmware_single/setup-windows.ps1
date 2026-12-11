@@ -46,7 +46,7 @@ function Read-PathSetting([string]$Name,[string]$Default='') {
     if (!$value) { $value = $Default }
     if (Test-Path -LiteralPath $varsFile -PathType Leaf) {
         $pattern = '^\s*' + [regex]::Escape($Name) + '\s*=\s*"([^"\r\n]+)"\s*(?:#.*)?$'
-        foreach ($line in Get-Content -LiteralPath $varsFile -Encoding UTF8 -Encoding UTF8) {
+        foreach ($line in Get-Content -LiteralPath $varsFile -Encoding UTF8) {
             if ($line -match $pattern) { $value = $Matches[1]; break }
         }
     }
