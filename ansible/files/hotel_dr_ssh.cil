@@ -1,0 +1,2 @@
+;; Opt-in only: init_t-wide, not a dedicated service domain.
+(allow init_t ssh_exec_t (file (getattr open read map execute execute_no_trans)))

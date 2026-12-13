@@ -1,13 +1,26 @@
-# Terraform
 .terraform/
-.terraform.lock.hcl
-*.tfstate
-*.tfstate.*
+*.tfstate*
 *.tfvars
-!terraform.tfvars.example
-
-# Docker & Python & Security
+*.tfvars.json
+*.tfplan
+*.retry
+ansible/generated.json
+ansible/vault.yml
+.logs/
 __pycache__/
-*.pyc
 .env
-*.pem
+
+ansible/credentials.json
+ansible/vault.yml.bak*
+*.tfvars.json.bak*
+discover.log
+
+# [v3 개선] 민감한 임시 계획 및 설정 백업 제외
+.hotel-plan-*/
+ansible/credentials.json.*
+!ansible/credentials.json.example
+
+.asg-before-pause.json
+
+.dr.lock
+logs/

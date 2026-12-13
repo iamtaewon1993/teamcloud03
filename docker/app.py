@@ -18,6 +18,10 @@ def get_db_connection():
         database=os.environ.get('DB_NAME', 'hotel_db'),
         port=int(os.environ.get('DB_PORT', 3306)),
         ssl=ssl_config,
+        # [DR 추가] RDS TLS 인증서/호스트 검증 및 DB 연결 시간 제한.
+        ssl_verify_cert=use_ssl,
+        ssl_verify_identity=use_ssl,
+        connect_timeout=5, read_timeout=15, write_timeout=15,
         cursorclass=pymysql.cursors.DictCursor
     )
 
@@ -226,4 +230,5 @@ def cancel_reservation(reservation_id):
     return redirect(url_for('index'))
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    # [DR 추가] 웹 서버 디버그 모드 비활성화 (운영 WSGI 서버는 별도 개선 필요).
+    app.run(host='0.0.0.0', port=5000, debug=False)

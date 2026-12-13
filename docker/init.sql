@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS rooms (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    room_type VARCHAR(50) NOT NULL,
+    -- [DR 추가] 객실 유형 중복 방지.
+    room_type VARCHAR(50) NOT NULL UNIQUE,
     price INT NOT NULL,
     stock INT NOT NULL DEFAULT 0 -- 이제 '전체 보유 객실 수'로 사용
 );
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS reservations (
     FOREIGN KEY (room_id) REFERENCES rooms(id)
 );
 
-INSERT INTO rooms (room_type, price, stock) VALUES
+-- [DR 추가] 반복 초기화 시 동일 객실 유형 삽입 방지.
+INSERT IGNORE INTO rooms (room_type, price, stock) VALUES
 ('Standard Room', 120000, 5),
 ('Deluxe Room', 180000, 3),
 ('Suite Room', 350000, 1);

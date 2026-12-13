@@ -1,0 +1,66 @@
+---
+# Change a verified Bastion only; no DB reseed, no ASG change.
+- name: Refresh tunnel after Bastion replacement
+  hosts: localhost
+  connection: local
+  become: true
+  vars_files:
+    - generated.json
+  tasks:
+    - name: Read existing managed configuration
+      ansible.builtin.slurp:
+        src: /etc/hotel-dr/config.json
+      register: previous
+    - name: Check installed DR helper
+      ansible.builtin.stat:
+        path: /usr/local/sbin/hotel-dr-db
+      register: helper
+    - name: Require same source and existing DR setup
+      ansible.builtin.assert:
+        that:
+          - helper.stat.exists and helper.stat.executable
+          - (previous.content | b64decode | from_json).rds_host == rds_host
+          - (previous.content | b64decode | from_json).rds_id == rds_id
+          - (previous.content | b64decode | from_json).db_name == db_name
+          - (previous.content | b64decode | from_json).db_user == db_user
+          - rds_host is match('^[A-Za-z0-9.-]+$')
+          - bastion_ip is match('^[0-9.]+$')
+        fail_msg: 'No completed DR or source changed; preserve backups and review before reseeding.'
+    - name: Install verified SSH key and known hosts
+      ansible.builtin.copy:
+        src: '{{ item.src }}'
+        dest: '{{ item.dest }}'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - {src: '{{ ssh_private_key }}', dest: /etc/hotel-dr/id_ed25519}
+        - {src: '{{ known_hosts_path }}', dest: /etc/hotel-dr/known_hosts}
+    - name: Install tunnel unit
+      ansible.builtin.template:
+        src: dr-ssh.service.j2
+        dest: /etc/systemd/system/hotel-dr-tunnel.service
+        mode: '0644'
+    - name: Restart existing tunnel
+      ansible.builtin.systemd:
+        name: hotel-dr-tunnel
+        daemon_reload: true
+        enabled: true
+        state: restarted
+    - name: Wait for tunnel
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 13306
+        timeout: 90
+    - name: Update managed connection metadata
+      ansible.builtin.copy:
+        src: generated.json
+        dest: /etc/hotel-dr/config.json
+        mode: '0600'
+    - name: Verify replica recovers
+      ansible.builtin.command: /usr/local/sbin/hotel-dr-db verify
+      register: result
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: result.rc == 0

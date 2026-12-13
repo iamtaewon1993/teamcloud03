@@ -1,0 +1,242 @@
+---
+# [원본 대비 추가] Rocky 10 전용 DR 서버 설정. 비밀번호는 dr.py의 임시 변수 파일에서 전달.
+- name: Configure dedicated Rocky 10 Hotel DR replica
+  hosts: localhost
+  connection: local
+  become: true
+  vars_files:
+    - generated.json
+  tasks:
+    # [DR 추가] OS, 자동 생성된 연결 정보 및 전용 서버 확인.
+    - name: Validate inputs and OS
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Rocky'
+          - ansible_distribution_major_version == '10'
+          - enabled | default(false) | bool
+          - rds_host is match('^[A-Za-z0-9.-]+$')
+          - db_name is match('^[A-Za-z][A-Za-z0-9_]{0,63}$')
+          - bastion_ip is match('^[0-9.]+$')
+          - dedicated_host_confirm == 'DEDICATED-HOTEL-DR'
+    # [DR 추가] 기존 DB를 보호하고 재실행 시 패키지 중복 설치 방지.
+    - name: Check existing upstream MariaDB server
+      ansible.builtin.command: rpm -q --qf '%{VERSION}' MariaDB-server
+      register: upstream_db
+      changed_when: false
+      failed_when: false
+    - name: Check Rocky MariaDB 11.8 server
+      ansible.builtin.command: rpm -q --qf '%{VERSION}' mariadb11.8-server
+      register: rocky_db
+      changed_when: false
+      failed_when: false
+    - name: Check incompatible default MariaDB server
+      ansible.builtin.command: rpm -q mariadb-server
+      register: legacy_db
+      changed_when: false
+      failed_when: false
+    - name: Refuse unrelated preexisting DB service or backup directory
+      ansible.builtin.stat:
+        path: /etc/hotel-dr/config.json
+      register: managed
+    - name: Read managed configuration before overwriting
+      ansible.builtin.slurp:
+        src: /etc/hotel-dr/config.json
+      register: previous_config
+      when: managed.stat.exists
+    - name: Reject existing managed source change until reset or explicit migration
+      ansible.builtin.assert:
+        that:
+          - (previous_config.content | b64decode | from_json).rds_host == rds_host
+          - (previous_config.content | b64decode | from_json).db_name == db_name
+        fail_msg: 'Existing DR source differs. Preserve backups and reset/migrate intentionally.'
+      when: managed.stat.exists
+    - name: Check local data directory
+      ansible.builtin.stat:
+        path: /var/lib/mysql/mysql
+      register: existing_db
+    - name: Check existing backup path
+      ansible.builtin.stat:
+        path: /backup/mariadb
+      register: existing_backup
+    - name: Guard dedicated installation
+      ansible.builtin.assert:
+        that:
+          - managed.stat.exists or not existing_db.stat.exists
+          - managed.stat.exists or not existing_backup.stat.exists
+          - legacy_db.rc != 0
+          - not (upstream_db.rc == 0 and rocky_db.rc == 0)
+          - upstream_db.rc != 0 or upstream_db.stdout.startswith('11.8.')
+          - rocky_db.rc != 0 or rocky_db.stdout.startswith('11.8.')
+        fail_msg: 'Dedicated MariaDB 11.8 required. Existing unmanaged data/backups or incompatible/mixed packages must be reviewed; no automatic uninstall or downgrade.' 
+    # [DR 추가] OS별 MariaDB 11.8 저장소와 필요 패키지 구성.
+    - name: Install prerequisites
+      ansible.builtin.dnf:
+        name: [curl, openssh-clients, python3, policycoreutils-python-utils]
+        state: present
+    - name: Install Rocky MariaDB 11.8 server and client
+      ansible.builtin.dnf:
+        name: [mariadb11.8-server, mariadb11.8, mariadb11.8-client-utils]
+        state: present
+      when: upstream_db.rc != 0
+    - name: Retain existing upstream MariaDB 11.8 server and client
+      ansible.builtin.dnf:
+        name: [MariaDB-server, MariaDB-client]
+        state: present
+      when: upstream_db.rc == 0
+    - name: Check client tools before configuring DB
+      ansible.builtin.shell: command -v mariadb && command -v mariadb-dump
+      changed_when: false
+    # [DR 추가] 루트 전용 설정/백업 저장 경로 생성.
+    - name: Create protected directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      loop: [/backup/mariadb, /backup/mariadb/initial, /backup/mariadb/daily]
+    - name: Create config directory (MariaDB must traverse to legacy CA; secret files stay 0600)
+      ansible.builtin.file:
+        path: /etc/hotel-dr
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Install config without secrets
+      ansible.builtin.copy:
+        src: generated.json
+        dest: /etc/hotel-dr/config.json
+        mode: '0600'
+    # [DR 추가] 검증된 SSH 키와 호스트 키만 사용.
+    - name: Install verified SSH key and known hosts
+      ansible.builtin.copy:
+        src: '{{ item.src }}'
+        dest: '{{ item.dest }}'
+        mode: '0600'
+      loop:
+        - {src: '{{ ssh_private_key }}', dest: /etc/hotel-dr/id_ed25519}
+        - {src: '{{ known_hosts_path }}', dest: /etc/hotel-dr/known_hosts}
+    # [DR 추가] RDS TLS CA 설치 및 원래 RDS 호스트명으로 인증서 검증.
+    - name: Download RDS trust bundle
+      ansible.builtin.get_url:
+        url: https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+        dest: /etc/pki/tls/certs/hotel-rds-ca.pem
+        mode: '0644'
+    - name: Set standard SELinux CA file label
+      ansible.builtin.command: restorecon /etc/pki/tls/certs/hotel-rds-ca.pem
+      changed_when: false
+      when: ansible_selinux.status | default('disabled') == 'enabled'
+    - name: Preserve old CA path for existing replication channel
+      ansible.builtin.copy:
+        src: /etc/pki/tls/certs/hotel-rds-ca.pem
+        dest: /etc/hotel-dr/rds-ca.pem
+        remote_src: true
+        mode: '0644'
+    - name: Read SELinux port mappings
+      ansible.builtin.command: semanage port -l
+      register: selinux_ports
+      changed_when: false
+      when: ansible_selinux.status | default('disabled') == 'enabled'
+    - name: Allow MariaDB policy to connect to the loopback tunnel port
+      ansible.builtin.command: semanage port -a -t mysqld_port_t -p tcp 13306
+      when:
+        - ansible_selinux.status | default('disabled') == 'enabled'
+        - not (selinux_ports.stdout_lines | select('match', '^mysqld_port_t[ ]+tcp[ ]+([0-9, -]*[^0-9])?13306([^0-9]|$)') | list | length)
+    - name: Point RDS hostname at local tunnel for TLS hostname validation
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: '# {mark} HOTEL-DR TUNNEL'
+        block: '127.0.0.1 {{ rds_host }}'
+    # [DR 추가] 서버 ID, 읽기 전용, binlog 및 hotel DB 복제 필터.
+    - name: MariaDB replica configuration
+      ansible.builtin.copy:
+        dest: /etc/my.cnf.d/99-hotel-dr.cnf
+        mode: '0644'
+        content: |
+          [mariadb]
+          server_id=200
+          bind_address=127.0.0.1
+          read_only=ON
+          log_bin=hotel-dr-bin
+          binlog_format=ROW
+          expire_logs_days=7
+          replicate_wild_do_table={{ db_name }}.%
+          relay_log=hotel-dr-relay
+          relay_log_recovery=ON
+      register: dbconf
+    - name: Enable MariaDB
+      ansible.builtin.systemd:
+        name: mariadb
+        enabled: true
+        state: '{{ "restarted" if dbconf.changed else "started" }}'
+    - name: Check MariaDB version
+      ansible.builtin.command: mariadb --protocol=socket -uroot -N -e 'SELECT VERSION()'
+      register: version_check
+      changed_when: false
+      failed_when: not version_check.stdout.startswith('11.8.')
+    # [DR 추가] systemd가 로컬 SSH 터널을 지속 실행.
+    - name: Install tunnel unit
+      ansible.builtin.template:
+        src: dr-ssh.service.j2
+        dest: /etc/systemd/system/hotel-dr-tunnel.service
+        mode: '0644'
+      register: tunnel
+    - name: Start tunnel
+      ansible.builtin.systemd:
+        name: hotel-dr-tunnel
+        daemon_reload: true
+        enabled: true
+        state: restarted
+    - name: Wait for local port and expose actionable logs on failure
+      block:
+        - name: Wait for local port
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: 13306
+            timeout: 90
+        - name: Confirm tunnel unit active
+          ansible.builtin.command: systemctl is-active hotel-dr-tunnel
+          changed_when: false
+      rescue:
+        - name: Read SSH tunnel journal
+          ansible.builtin.command: journalctl -u hotel-dr-tunnel -n 40 --no-pager
+          register: tunnel_log
+          changed_when: false
+          failed_when: false
+        - ansible.builtin.debug:
+            var: tunnel_log.stdout_lines
+        - ansible.builtin.fail:
+            msg: 'SSH tunnel failed. Check SG/IP and SELinux before rerunning configure-all.'
+    - name: Install DR command
+      ansible.builtin.copy:
+        src: dr-db.py
+        dest: /usr/local/sbin/hotel-dr-db
+        mode: '0700'
+    # [DR 추가] 원본 쓰기 중단 후 초기 덤프 및 binlog 위치에서 복제 시작.
+    - name: Initialize replication (source writes must be stopped)
+      ansible.builtin.command: /usr/local/sbin/hotel-dr-db bootstrap
+      environment:
+        HOTEL_ADMIN: '{{ vault_rds_admin_password }}'
+        HOTEL_REPL: '{{ vault_repl_password }}'
+      no_log: true
+    - name: Verify replication and wait for catch-up
+      ansible.builtin.command: /usr/local/sbin/hotel-dr-db verify
+      register: verification
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: verification.rc == 0
+    # [DR 추가] 정기 백업/복제 감시를 systemd timer로 등록.
+    - name: Install scheduled backup and monitor units
+      ansible.builtin.copy:
+        src: '{{ item }}'
+        dest: '/etc/systemd/system/{{ item }}'
+        mode: '0644'
+      loop: [hotel-dr-backup.service, hotel-dr-backup.timer, hotel-dr-check.service, hotel-dr-check.timer]
+    - name: Enable timers
+      ansible.builtin.systemd:
+        name: '{{ item }}'
+        daemon_reload: true
+        state: started
+        enabled: true
+      loop: [hotel-dr-backup.timer, hotel-dr-check.timer]

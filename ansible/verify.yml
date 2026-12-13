@@ -1,0 +1,11 @@
+---
+# [원본 대비 추가] 복제 IO/SQL 스레드, 지연, read_only 검증.
+- hosts: localhost
+  connection: local
+  become: true
+  tasks:
+    - ansible.builtin.command: /usr/local/sbin/hotel-dr-db verify
+      changed_when: false
+      register: result
+    - ansible.builtin.debug:
+        var: result.stdout_lines

@@ -1,0 +1,8 @@
+# [원본 대비 추가] 복제 점검/백업 명령 실행 단위.
+[Unit]
+Description=Hotel replica logical backup
+After=mariadb.service hotel-dr-tunnel.service
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/sbin/hotel-dr-db backup

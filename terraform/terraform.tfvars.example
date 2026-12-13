@@ -10,6 +10,16 @@ db_password = "본인설정 비밀번호"
 # --- 아래 항목은 기본값 그대로 사용 ---
 project_name     = "Hotel"
 db_username      = "admin"
-secret_key       = "hotel-team-secret-key-2026"
+secret_key       = "REPLACE_WITH_RANDOM_32_CHAR_OR_LONGER_KEY"
 docker_image     = "iamtaewon/hotel-web:v2"
 desired_capacity = 2
+
+# DR optional. Enable after preparing a dedicated Rocky Linux 10 host.
+enable_dr = false
+# dr_source_cidr = "YOUR_PUBLIC_IPV4/32"
+# dr_public_key = "ssh-ed25519 AAAA..."
+# desired_capacity = 0 # maintenance only; edit existing setting, not duplicate
+# rds_engine_version = "11.8.9" # verify availability in Seoul
+
+# dr_ip_mode = "manual" # HCL direct Terraform only; use JSON with dr.py
+# dr_trusted_cidrs = []

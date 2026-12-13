@@ -1,0 +1,12 @@
+---
+# [원본 대비 추가] 원본/복제/임시 복원 DB의 건수 비교. 민감 로그 숨김.
+- hosts: localhost
+  connection: local
+  become: true
+  tasks:
+    - ansible.builtin.command: /usr/local/sbin/hotel-dr-db smoke
+      environment:
+        HOTEL_ADMIN: '{{ vault_rds_admin_password }}'
+      no_log: true
+    - ansible.builtin.debug:
+        msg: 'OK: source/replica counts, backup and scratch restore matched.'

@@ -1,0 +1,16 @@
+{
+  "project_name": "Hotel",
+  "domain_name": "REPLACE_WITH_DOMAIN",
+  "acm_cert_arn_us_east_1": "arn:aws:acm:us-east-1:REPLACE_ACCOUNT:certificate/REPLACE_ID",
+  "db_username": "admin",
+  "db_password": "REPLACE_WITH_RDS_PASSWORD",
+  "secret_key": "",
+  "docker_image": "iamtaewon/hotel-web:v2",
+  "desired_capacity": 2,
+  "enable_dr": true,
+  "rds_engine_version": "11.8.9",
+  "dr_source_cidr": "auto",
+  "dr_public_key": "",
+  "dr_ip_mode": "auto",
+  "dr_trusted_cidrs": []
+}

@@ -1,0 +1,6 @@
+# [원본 대비 추가] 복제 점검/백업 명령 실행 단위.
+[Unit]
+Description=Hotel DR replication health
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hotel-dr-db verify

@@ -1,0 +1,8 @@
+# [원본 대비 추가] systemd 정기 실행 일정.
+[Unit]
+Description=Hourly hotel DR backup
+[Timer]
+OnCalendar=hourly
+Persistent=true
+[Install]
+WantedBy=timers.target

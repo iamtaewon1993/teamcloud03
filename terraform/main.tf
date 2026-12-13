@@ -33,34 +33,64 @@ variable "db_name" {
   description = "생성할 데이터베이스 이름"
   type        = string
   default     = "hotel_db"
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = can(regex("^[A-Za-z][A-Za-z0-9_]{0,63}$", var.db_name))
+    error_message = "Use a simple database identifier."
+  }
 }
 
 variable "db_username" {
   description = "RDS 관리자 아이디"
   type        = string
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = can(regex("^[A-Za-z][A-Za-z0-9_]{0,15}$", var.db_username))
+    error_message = "Use a simple RDS username."
+  }
 }
 
 variable "db_password" {
   description = "RDS 관리자 비밀번호 (8자 이상)"
   type        = string
   sensitive   = true
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = length(var.db_password) >= 8 && length(var.db_password) <= 41 && can(regex("^[!-~]+$", var.db_password)) && !can(regex("[/\"'@]", var.db_password))
+    error_message = "RDS MariaDB password: 8-41 printable ASCII characters; no space, slash, quotes or @."
+  }
 }
 
 variable "secret_key" {
   description = "웹 앱 세션 암호화용 고정 키"
   type        = string
   sensitive   = true
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = length(var.secret_key) >= 16 && !can(regex("[\\r\\n]", var.secret_key))
+    error_message = "Use a session key of at least 16 characters, without line breaks."
+  }
 }
 
 variable "docker_image" {
   description = "배포할 웹 애플리케이션 Docker 이미지"
   type        = string
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = can(regex("^[A-Za-z0-9][A-Za-z0-9._:/@-]+$", var.docker_image))
+    error_message = "Use an image reference without whitespace or shell metacharacters."
+  }
 }
 
 variable "desired_capacity" {
   description = "Auto Scaling으로 유지할 웹 서버(EC2) 개수"
   type        = number
   default     = 2
+  # [DR 추가] 자동 배포에서 안전하게 사용할 수 있는 입력값인지 검증.
+  validation {
+    condition = contains([0, 1, 2], var.desired_capacity)
+    error_message = "Use 0 (maintenance), 1 or 2."
+  }
 }
 
 # 최신 Amazon Linux 2023 AMI 자동 조회
@@ -280,7 +310,8 @@ resource "aws_security_group" "rds_sg" {
     from_port       = 3306
     to_port         = 3306
     protocol        = "tcp"
-    security_groups = [aws_security_group.web_sg.id]
+    # [DR 추가] 기존 웹 SG와 DR Bastion SG에서만 RDS 접근 허용.
+    security_groups = concat([aws_security_group.web_sg.id], aws_security_group.dr_bastion[*].id)
   }
 
   egress {
@@ -378,30 +409,27 @@ resource "aws_launch_template" "web_lt" {
     security_groups             = [aws_security_group.web_sg.id]
   }
 
+  # [DR 추가] 초기화 오류/로그/권한 관리, base64로 쉘 특수문자 처리 (암호화 아님),
+  # RDS CA 및 호스트명 검증, 최대 60회 재시도 후 실패 처리.
   user_data = base64encode(<<-EOF
               #!/bin/bash
+              set -euo pipefail
+              umask 077
+              exec > >(tee -a /var/log/hotel-bootstrap.log) 2>&1
               dnf -y install mariadb105 docker
               systemctl enable --now docker
-
-              # 1. 환경 변수 파일 생성
-              cat << ENVEOF > /root/.env
-              DB_HOST=${aws_db_instance.rds.address}
-              DB_PORT=3306
-              DB_USER=${aws_db_instance.rds.username}
-              DB_PASSWORD=${var.db_password}
-              DB_NAME=${aws_db_instance.rds.db_name}
-              SECRET_KEY=${var.secret_key}
-              ENVEOF
-              chmod 600 /root/.env
-
-              # 2. RDS 연결 대기
-              until MYSQL_PWD='${var.db_password}' mariadb --ssl -h "${aws_db_instance.rds.address}" -P 3306 -u "${aws_db_instance.rds.username}" -e "SELECT 1;" >/dev/null 2>&1; do
+              curl --fail --retry 5 -o /root/rds-ca.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+              printf '%s' '${base64encode(join("\n", ["DB_HOST=${aws_db_instance.rds.address}", "DB_PORT=3306", "DB_USER=${var.db_username}", "DB_PASSWORD=${var.db_password}", "DB_NAME=${var.db_name}", "SECRET_KEY=${var.secret_key}", "DB_SSL=true", ""]))}' | base64 -d > /root/.env
+              export MYSQL_PWD="$(printf '%s' '${base64encode(var.db_password)}' | base64 -d)"
+              for attempt in $(seq 1 60); do
+                if mariadb --connect-timeout=5 --ssl --ssl-ca=/root/rds-ca.pem --ssl-verify-server-cert -h '${aws_db_instance.rds.address}' -u '${var.db_username}' -e 'SELECT 1;' >/dev/null 2>&1; then break; fi
+                if [ "$attempt" = 60 ]; then echo 'RDS connection timeout'; exit 1; fi
                 sleep 5
               done
 
               # 3. 호텔 DB 테이블 및 초기 객실 데이터 생성
-              MYSQL_PWD='${var.db_password}' mariadb \
-                --ssl \
+              mariadb \
+                --ssl --ssl-ca=/root/rds-ca.pem --ssl-verify-server-cert \
                 -h "${aws_db_instance.rds.address}" \
                 -P 3306 \
                 -u "${aws_db_instance.rds.username}" \
@@ -429,12 +457,19 @@ resource "aws_launch_template" "web_lt" {
                       FOREIGN KEY (user_id) REFERENCES users(id),
                       FOREIGN KEY (room_id) REFERENCES rooms(id)
                     );
-                    INSERT IGNORE INTO rooms (room_type, price, stock) VALUES
-                      ('Standard Room', 120000, 5),
-                      ('Deluxe Room', 180000, 3),
-                      ('Suite Room', 350000, 1);"
+                    LOCK TABLES rooms WRITE, rooms AS existing READ;
+                    INSERT INTO rooms (room_type, price, stock) SELECT 'Standard Room', 120000, 5 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM rooms AS existing WHERE existing.room_type='Standard Room');
+                    INSERT INTO rooms (room_type, price, stock) SELECT 'Deluxe Room', 180000, 3 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM rooms AS existing WHERE existing.room_type='Deluxe Room');
+                    INSERT INTO rooms (room_type, price, stock) SELECT 'Suite Room', 350000, 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM rooms AS existing WHERE existing.room_type='Suite Room');
+                    UNLOCK TABLES;"
 
+              unset MYSQL_PWD
               # 4. 호텔 웹 컨테이너 실행
+              for attempt in $(seq 1 5); do
+                if docker pull '${var.docker_image}'; then break; fi
+                if [ "$attempt" = 5 ]; then exit 1; fi
+                sleep 10
+              done
               docker run -d \
                 --name hotel-web \
                 --restart unless-stopped \
@@ -447,16 +482,18 @@ resource "aws_launch_template" "web_lt" {
 
 resource "aws_autoscaling_group" "asg" {
   name                = "${var.project_name}-ASG"
-  min_size            = 1
+  # [DR 추가] 초기 복제/복원 검증 중 웹 EC2를 0대로 줄여 DB 쓰기 중단.
+  min_size            = var.desired_capacity == 0 ? 0 : 1
   max_size            = 2
   desired_capacity    = var.desired_capacity
   vpc_zone_identifier = [aws_subnet.private_1.id, aws_subnet.private_2.id]
   target_group_arns   = [aws_lb_target_group.tg.arn]
-  health_check_type   = "EC2"
+  health_check_type   = "ELB"
+  health_check_grace_period = 900
 
   launch_template {
     id      = aws_launch_template.web_lt.id
-    version = "$Latest"
+    version = tostring(aws_launch_template.web_lt.latest_version)
   }
 
   tag {
@@ -465,7 +502,8 @@ resource "aws_autoscaling_group" "asg" {
     propagate_at_launch = true
   }
 
-  depends_on = [aws_nat_gateway.nat]
+  # [DR 추가] NAT/라우팅/SSM 권한 준비 후 웹 인스턴스 생성.
+  depends_on = [aws_nat_gateway.nat, aws_iam_role_policy_attachment.ssm_policy, aws_route_table_association.priv_1, aws_route_table_association.priv_2]
 }
 
 # ==========================================
@@ -481,7 +519,8 @@ resource "aws_db_subnet_group" "rds_subnet_group" {
 resource "aws_db_instance" "rds" {
   identifier             = "${lower(var.project_name)}-rds"
   engine                 = "mariadb"
-  engine_version         = "11.8.9"
+  # [DR 추가] MariaDB 버전 설정을 변수화.
+  engine_version         = var.rds_engine_version
   instance_class         = "db.t4g.micro"
   allocated_storage      = 20
   storage_type           = "gp2"
@@ -494,7 +533,13 @@ resource "aws_db_instance" "rds" {
   publicly_accessible    = false
   db_subnet_group_name   = aws_db_subnet_group.rds_subnet_group.name
   vpc_security_group_ids = [aws_security_group.rds_sg.id]
+  # [DR 추가] 자동 백업/바이너리 로그 활성화 및 실습 종료 시 백업 정리.
+  backup_retention_period = 1
+  delete_automated_backups = true
   skip_final_snapshot    = true
+  # deletion_protection = true # enable later; set false and apply before destroy
+  # [DR 추가] ROW binlog 설정으로 외부 MariaDB 복제 지원.
+  parameter_group_name = aws_db_parameter_group.hotel.name
 
   tags = { Name = "${var.project_name}-RDS" }
 }
