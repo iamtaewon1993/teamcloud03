@@ -1,0 +1,63 @@
+
+name: AWS Authentication Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  aws-auth-test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, hotel-taewon]
+
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Read personal AWS configuration
+        id: config
+        run: |
+          $config = Get-Content `
+            C:\hotel-config\aws-config.json `
+            -Raw -Encoding UTF8 | ConvertFrom-Json
+
+          if ($config.account_id -notmatch '^\d{12}$') {
+            throw 'Invalid AWS account ID.'
+          }
+
+          if ($config.role_arn -notlike "arn:aws:iam::$($config.account_id):role/*") {
+            throw 'IAM Role and AWS account do not match.'
+          }
+
+          "role_arn=$($config.role_arn)" >> $env:GITHUB_OUTPUT
+          "region=$($config.region)" >> $env:GITHUB_OUTPUT
+          "account_id=$($config.account_id)" >> $env:GITHUB_OUTPUT
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ steps.config.outputs.role_arn }}
+          aws-region: ${{ steps.config.outputs.region }}
+          allowed-account-ids: ${{ steps.config.outputs.account_id }}
+          role-session-name: HotelGitHubActions
+          unset-current-credentials: true
+
+      - name: Verify AWS authentication
+        run: |
+          aws sts get-caller-identity
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'AWS authentication failed.'
+          }
+
+          Write-Host '[OK] AWS OIDC authentication successful.'
+      - name: Create Terraform S3 Backend
+        working-directory: terraform
+        run: |
+          .\scripts\setup-backend.ps1

@@ -1,0 +1,12 @@
+# [원본 대비 추가] 검증된 호스트 키를 사용해 127.0.0.1:13306 -> RDS:3306 터널을 유지.
+[Unit]
+Description=Hotel DR restricted SSH tunnel
+Wants=network-online.target
+After=network-online.target
+[Service]
+User=root
+ExecStart=/usr/bin/env /usr/bin/ssh -NT -o BatchMode=yes -o ConnectTimeout=10 -o ConnectionAttempts=1 -o HostKeyAlgorithms=ssh-ed25519 -o GSSAPIAuthentication=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o UserKnownHostsFile=/etc/hotel-dr/known_hosts -o IdentitiesOnly=yes -i /etc/hotel-dr/id_ed25519 -L 127.0.0.1:13306:{{ rds_host }}:3306 ec2-user@{{ bastion_ip }}
+Restart=always
+RestartSec=15
+[Install]
+WantedBy=multi-user.target

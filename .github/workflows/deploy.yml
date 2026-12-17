@@ -1,0 +1,390 @@
+name: Hotel EKS Infrastructure CI/CD (taewontest)
+
+on:
+  workflow_dispatch:
+    inputs:
+      user:
+        description: 'Deployment user'
+        required: true
+        default: taewon
+        type: choice
+        options:
+          - taewon
+          - jiwon
+          - hojun
+          - daeseung
+          - sejung
+          - bomin
+
+      action:
+        description: 'Terraform action'
+        required: true
+        default: plan
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+
+      confirm_destroy:
+        description: 'Confirm infrastructure destruction'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: hotel-eks-test-${{ inputs.user }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    if: github.ref == 'refs/heads/main'
+
+    runs-on:
+      - self-hosted
+      - Windows
+      - X64
+      - hotel-${{ inputs.user }}
+
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        working-directory: terraform
+
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+      AWS_PAGER: ''
+      CONFIG_DIR: 'C:\hotel-config'
+      DEPLOY_ACTION: ${{ inputs.action }}
+
+    steps:
+      # 1. Download Terraform source code
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # 2. Confirm destroy request
+      - name: Confirm deployment action
+        env:
+          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (
+            $env:DEPLOY_ACTION -eq 'destroy' -and
+            $env:CONFIRM_DESTROY -ne 'true'
+          ) {
+            throw 'Destroy confirmation is required.'
+          }
+
+          Write-Host "[OK] Action: $env:DEPLOY_ACTION"
+
+      # 3. Read personal AWS configuration
+      - name: Read AWS configuration
+        id: config
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $config = Get-Content `
+            "$env:CONFIG_DIR\aws-config.json" `
+            -Raw -Encoding UTF8 | ConvertFrom-Json
+
+          if ($config.account_id -notmatch '^\d{12}$') {
+            throw 'Invalid AWS account ID.'
+          }
+
+          if ($config.role_arn -notlike "arn:aws:iam::$($config.account_id):role/*") {
+            throw 'IAM Role and AWS account mismatch.'
+          }
+
+          if ($config.region -ne 'ap-northeast-2') {
+            throw 'AWS region must be ap-northeast-2.'
+          }
+
+          "role_arn=$($config.role_arn)" |
+            Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          "region=$($config.region)" |
+            Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          "account_id=$($config.account_id)" |
+            Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      # 4. AWS OIDC authentication (must run before setup-windows.ps1 for ACM ARN auto-detection)
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ steps.config.outputs.role_arn }}
+          aws-region: ${{ steps.config.outputs.region }}
+          allowed-account-ids: ${{ steps.config.outputs.account_id }}
+          role-session-name: HotelEksTerraformDeployment
+          unset-current-credentials: true
+          role-duration-seconds: 3600
+
+      # 5. Windows prerequisites (tools, ACM ARN, VMware/SSH path auto-detection)
+      - name: Setup Windows prerequisites
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          .\setup-windows.ps1 `
+            -Automation `
+            -DeployAction $env:DEPLOY_ACTION
+
+      # 6. Verify AWS account
+      - name: Verify AWS authentication
+        env:
+          EXPECTED_ACCOUNT: ${{ steps.config.outputs.account_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $account = aws sts get-caller-identity `
+            --query Account `
+            --output text
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'AWS authentication failed.'
+          }
+
+          if ($account -ne $env:EXPECTED_ACCOUNT) {
+            throw 'Unexpected AWS account.'
+          }
+
+          Write-Host "[OK] AWS account: $account"
+
+      # 7. Prepare S3 remote backend
+      - name: Setup Terraform S3 Backend
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ($env:DEPLOY_ACTION -eq 'destroy') {
+            if (!(Test-Path "$env:CONFIG_DIR\backend.hcl")) {
+              throw 'Existing backend configuration is required.'
+            }
+
+            $config = Get-Content `
+              "$env:CONFIG_DIR\aws-config.json" `
+              -Raw -Encoding UTF8 | ConvertFrom-Json
+
+            $bucket = "hotel-terraform-state-$($config.account_id)"
+
+            aws s3api head-object `
+              --bucket $bucket `
+              --key 'hotel/terraform.tfstate' `
+              --expected-bucket-owner $config.account_id `
+              --region $config.region | Out-Null
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Existing Terraform state not found.'
+            }
+          }
+
+          .\scripts\setup-backend.ps1 `
+            -ConfigDir $env:CONFIG_DIR
+
+      # 8. Terraform initialization
+      - name: Terraform Init
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          terraform init `
+            -input=false `
+            -reconfigure `
+            "-backend-config=$env:CONFIG_DIR\backend.hcl"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Terraform init failed.'
+          }
+
+      # 9. Validate Terraform code
+      - name: Terraform Validate
+        run: |
+          terraform validate -no-color
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Terraform validation failed.'
+          }
+
+      # 10. Terraform Plan
+      - name: Terraform Plan
+        if: inputs.action == 'plan'
+        run: |
+          terraform plan `
+            -input=false `
+            -no-color `
+            -lock-timeout=5m `
+            "-var-file=$env:CONFIG_DIR\terraform.tfvars"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Terraform plan failed.'
+          }
+
+      # 11. Terraform Apply
+      - name: Terraform Apply
+        if: inputs.action == 'apply'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $planFile = Join-Path $env:RUNNER_TEMP "hotel-$env:GITHUB_RUN_ID.tfplan"
+
+          try {
+            terraform plan `
+              -input=false `
+              -no-color `
+              -lock-timeout=5m `
+              "-var-file=$env:CONFIG_DIR\terraform.tfvars" `
+              "-out=$planFile"
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform plan failed.'
+            }
+
+            terraform apply `
+              -input=false `
+              -no-color `
+              -lock-timeout=5m `
+              $planFile
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform apply failed.'
+            }
+          } finally {
+            Remove-Item -LiteralPath $planFile `
+              -Force -ErrorAction SilentlyContinue
+          }
+
+      # 12. Deploy hotel-web to EKS (Dynamic Secret + kubectl apply)
+      - name: Deploy application to EKS
+        if: inputs.action == 'apply'
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Refresh-Path {
+            $paths = @(
+              $env:Path,
+              [Environment]::GetEnvironmentVariable('Path', 'Machine'),
+              [Environment]::GetEnvironmentVariable('Path', 'User'),
+              "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+            )
+            $env:Path = (($paths -join ';') -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';'
+          }
+
+          function Read-TfVar([string]$Path, [string]$Name, [string]$Default = '') {
+            $pattern = '^\s*' + [regex]::Escape($Name) + '\s*=\s*"([^"\r\n]*)"\s*(?:#.*)?$'
+            foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+              if ($line -match $pattern) { return $Matches[1] }
+            }
+            return $Default
+          }
+
+          Refresh-Path
+          if (!(Get-Command kubectl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            Write-Host '[INSTALL] Kubernetes.kubectl'
+            winget install --id Kubernetes.kubectl --exact --source winget `
+              --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE -ne 0) { throw 'kubectl installation failed.' }
+            Refresh-Path
+          }
+          if (!(Get-Command kubectl.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            throw 'kubectl.exe not found on PATH after installation.'
+          }
+
+          $varsFile    = Join-Path $env:CONFIG_DIR 'terraform.tfvars'
+          $clusterName = (terraform output -raw eks_cluster_name).Trim()
+          $rdsHost     = (terraform output -raw rds_address).Trim()
+          $awsRegion   = (terraform output -raw aws_region).Trim()
+
+          $dockerImage = Read-TfVar $varsFile 'docker_image'
+          $dbName      = Read-TfVar $varsFile 'db_name' 'hotel_db'
+          $dbUser      = Read-TfVar $varsFile 'db_username'
+          $dbPassword  = Read-TfVar $varsFile 'db_password'
+          $secretKey   = Read-TfVar $varsFile 'secret_key'
+
+          if (!$dockerImage -or !$dbUser -or !$dbPassword -or !$secretKey) {
+            throw 'Missing required application variables in C:\hotel-config\terraform.tfvars.'
+          }
+
+          Write-Host "::add-mask::$dbPassword"
+          Write-Host "::add-mask::$secretKey"
+
+          $kubeconfig = Join-Path $env:RUNNER_TEMP "kubeconfig-$env:GITHUB_RUN_ID"
+          $manifest   = Join-Path $env:RUNNER_TEMP "hotel-app-$env:GITHUB_RUN_ID.yaml"
+          $secretYaml = Join-Path $env:RUNNER_TEMP "hotel-secret-$env:GITHUB_RUN_ID.yaml"
+          $env:KUBECONFIG = $kubeconfig
+
+          try {
+            aws eks update-kubeconfig --name $clusterName --region $awsRegion --kubeconfig $kubeconfig
+            if ($LASTEXITCODE -ne 0) { throw 'aws eks update-kubeconfig failed.' }
+
+            Write-Host '[WAIT] Waiting for EKS worker nodes to become Ready...'
+            kubectl wait --for=condition=Ready nodes --all --timeout=300s
+            if ($LASTEXITCODE -ne 0) { throw 'EKS worker nodes did not become Ready.' }
+
+            # Create or update Kubernetes Secret idempotently without exposing values in logs
+            kubectl create secret generic hotel-web-env `
+              "--from-literal=DB_HOST=$rdsHost" `
+              "--from-literal=DB_PORT=3306" `
+              "--from-literal=DB_NAME=$dbName" `
+              "--from-literal=DB_USER=$dbUser" `
+              "--from-literal=DB_PASSWORD=$dbPassword" `
+              "--from-literal=SECRET_KEY=$secretKey" `
+              --dry-run=client -o yaml | Set-Content -LiteralPath $secretYaml -Encoding UTF8
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to render hotel-web-env secret.' }
+
+            kubectl apply -f $secretYaml
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to apply hotel-web-env secret.' }
+
+            $rawManifest = Get-Content -LiteralPath '.\k8s\hotel-app.yaml' -Raw -Encoding UTF8
+            $rendered = $rawManifest.Replace('__DOCKER_IMAGE__', $dockerImage)
+            [IO.File]::WriteAllText($manifest, $rendered, (New-Object System.Text.UTF8Encoding($false)))
+
+            kubectl apply -f $manifest
+            if ($LASTEXITCODE -ne 0) { throw 'kubectl apply hotel-app.yaml failed.' }
+
+            kubectl rollout status deployment/hotel-web --timeout=300s
+            if ($LASTEXITCODE -ne 0) { throw 'hotel-web deployment rollout failed.' }
+
+            Write-Host '=== EKS Deployment Summary ==='
+            kubectl get nodes -o wide
+            kubectl get pods,svc -l app=hotel-web -o wide
+          } finally {
+            Remove-Item -LiteralPath $kubeconfig, $manifest, $secretYaml -Force -ErrorAction SilentlyContinue
+          }
+
+      # 13. Terraform Destroy
+      - name: Terraform Destroy
+        if: inputs.action == 'destroy'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $planFile = Join-Path $env:RUNNER_TEMP "hotel-destroy-$env:GITHUB_RUN_ID.tfplan"
+
+          try {
+            terraform plan `
+              -destroy `
+              -input=false `
+              -no-color `
+              -lock-timeout=5m `
+              "-var-file=$env:CONFIG_DIR\terraform.tfvars" `
+              "-out=$planFile"
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform destroy plan failed.'
+            }
+
+            terraform apply `
+              -input=false `
+              -no-color `
+              -lock-timeout=5m `
+              $planFile
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform destroy failed.'
+            }
+          } finally {
+            Remove-Item -LiteralPath $planFile `
+              -Force -ErrorAction SilentlyContinue
+          }

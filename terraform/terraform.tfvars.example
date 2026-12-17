@@ -1,0 +1,45 @@
+# ==============================================================================
+# Hotel Hybrid DR Infrastructure - terraform.tfvars.example
+# setup-windows.ps1 실행 시 C:\hotel-config\terraform.tfvars 로 복사됩니다.
+# "auto" 항목은 스크립트 실행 시 로컬 환경에 맞춰 자동으로 탐지·입력됩니다.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. 프로젝트 및 AWS 기본 설정 (직접 입력)
+# ------------------------------------------------------------------------------
+aws_region             = "ap-northeast-2"
+project_name           = "hotel"
+domain_name            = "YOUR_DOMAIN.shop"
+acm_cert_arn_us_east_1 = "auto"                     # us-east-1 ISSUED 인증서 자동 탐지
+docker_image           = "YOUR_DOCKER_IMAGE:latest" # 예: chsoldesk/test-web-app:latest
+desired_capacity       = 2
+# alert_email          = "YOUR_EMAIL@example.com"   # (선택) 알람 수신 이메일
+
+# ------------------------------------------------------------------------------
+# 2. 데이터베이스 및 애플리케이션 보안 설정 (직접 입력)
+# ------------------------------------------------------------------------------
+db_name     = "hotel_db"
+db_username = "admin"
+db_password = "CHANGE_ME_DB_PASSWORD"     # 8자 이상
+secret_key  = "CHANGE_ME_SESSION_SECRET"  # 웹 앱 세션 암호화 고정 키
+
+# ------------------------------------------------------------------------------
+# 3. 로컬 VMware Workstation & Grafana 설정
+# ------------------------------------------------------------------------------
+vmware_vmrun               = "auto"                       # vmrun.exe 경로 자동 탐지
+vmware_template_vmx        = "auto"                       # 전원 OFF 상태의 Rocky 10 VMX 자동 탐지
+vmware_target_vmx          = "auto"                       # Hotel-Grafana VMX 경로 자동 설정
+vmware_ssh_user            = "devops"                     # 소문자/숫자/_/- 만 허용 (기본값: devops)
+vmware_ssh_private_key     = "auto"                       # ~/.ssh/id_ed25519 자동 탐지
+vmware_guest_root_password = "CHANGE_ME_VM_ROOT_PASSWORD" # 원본 Rocky 10 VM의 실제 root 비밀번호
+grafana_admin_password     = "CHANGE_ME_GRAFANA_12CHARS!" # 반드시 12자 이상 (줄바꿈 불가)
+
+# ------------------------------------------------------------------------------
+# 4. Hybrid DR (AWS DR Bastion + On-Premises Hotel-DR-DB) 설정
+# ------------------------------------------------------------------------------
+enable_dr               = true
+vmware_dr_target_vmx    = "auto"                  # Hotel-DR-DB VMX 경로 자동 설정
+dr_ssh_private_key      = "auto"                  # ~/.ssh/hotel-dr-ed25519 자동 생성
+dr_public_key           = "auto"                  # DR SSH 공개키 자동 추출
+dr_source_cidr          = "auto"                  # 현재 공인 IPv4 /32 자동 탐지
+dr_replication_password = "CHANGE_ME_DR_REPL_PW!" # 8~32자 출력 가능 ASCII 문자

@@ -1,0 +1,201 @@
+name: Hotel Bootstrap
+
+on:
+  workflow_dispatch:
+    inputs:
+      user:
+        description: 'Deployment user'
+        required: true
+        type: choice
+        options:
+          - jiwon
+          - taewon
+
+      account_id:
+        description: 'AWS Account ID'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hotel-infrastructure-${{ inputs.user }}
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    if: github.ref == 'refs/heads/main'
+
+    runs-on:
+      - self-hosted
+      - Windows
+      - X64
+      - hotel-${{ inputs.user }}
+
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+      AWS_REGION: ap-northeast-2
+      AWS_DEFAULT_REGION: ap-northeast-2
+      AWS_PAGER: ''
+      EXPECTED_ACCOUNT: ${{ inputs.account_id }}
+      CONFIG_DIR: 'C:\hotel-config'
+
+    steps:
+      # 1. Checkout
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # 2. Install AWS CLI
+      - name: Install AWS CLI
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $awsPath = 'C:\Program Files\Amazon\AWSCLIV2'
+
+          if (!(Get-Command aws.exe -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path "$awsPath\aws.exe")) {
+              $installer = Join-Path $env:RUNNER_TEMP 'AWSCLIV2.msi'
+
+              Invoke-WebRequest `
+                -Uri 'https://awscli.amazonaws.com/AWSCLIV2.msi' `
+                -OutFile $installer
+
+              $process = Start-Process msiexec.exe `
+                -ArgumentList "/i `"$installer`" /qn /norestart" `
+                -Wait -PassThru
+
+              if ($process.ExitCode -notin @(0, 3010)) {
+                throw 'AWS CLI installation failed.'
+              }
+            }
+
+            $awsPath | Out-File `
+              $env:GITHUB_PATH -Encoding utf8 -Append
+            
+            $userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
+            if (($userPath -split ';') -notcontains $awsPath) {
+              $newPath = if ($userPath) { "$($userPath.TrimEnd(';'));$awsPath" } else { $awsPath }
+              [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+            }
+          }
+
+      # 3. Install Terraform
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.14.0'
+          terraform_wrapper: false
+
+      # 4. Initial AWS authentication
+      - name: Verify AWS credentials
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BOOTSTRAP_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BOOTSTRAP_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.BOOTSTRAP_AWS_SESSION_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (!$env:AWS_ACCESS_KEY_ID -or !$env:AWS_SECRET_ACCESS_KEY) {
+            throw 'Bootstrap AWS credentials are missing.'
+          }
+
+          $account = aws sts get-caller-identity `
+            --query Account --output text
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'AWS authentication failed.'
+          }
+
+          if ($account -ne $env:EXPECTED_ACCOUNT) {
+            throw 'Unexpected AWS account.'
+          }
+
+          Write-Host "[OK] AWS account: $account"
+
+      # 5. Prepare configuration directory
+      - name: Prepare configuration
+        run: |
+          New-Item `
+            -ItemType Directory `
+            -Path $env:CONFIG_DIR `
+            -Force | Out-Null
+
+      # 6. Terraform Bootstrap
+      - name: Bootstrap Terraform
+        working-directory: bootstrap
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BOOTSTRAP_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BOOTSTRAP_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.BOOTSTRAP_AWS_SESSION_TOKEN }}
+          TF_VAR_github_repository: ${{ github.repository }}
+          TF_VAR_github_owner_id: ${{ github.repository_owner_id }}
+          TF_VAR_github_repo_id: ${{ github.repository_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $stateFile = Join-Path $env:CONFIG_DIR `
+            "bootstrap-$env:EXPECTED_ACCOUNT.tfstate"
+
+          $planFile = Join-Path $env:RUNNER_TEMP `
+            "bootstrap-$env:GITHUB_RUN_ID.tfplan"
+
+          try {
+            terraform init -input=false
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform init failed.'
+            }
+
+            terraform validate
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Terraform validate failed.'
+            }
+
+            terraform plan `
+              -input=false `
+              "-state=$stateFile" `
+              "-out=$planFile"
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Bootstrap plan failed.'
+            }
+
+            terraform apply `
+              -input=false `
+              "-state=$stateFile" `
+              $planFile
+
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Bootstrap apply failed.'
+            }
+          }
+          finally {
+            Remove-Item -LiteralPath $planFile `
+              -Force -ErrorAction SilentlyContinue
+          }
+
+      # 7. Verify generated configuration
+      - name: Verify Bootstrap result
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (!(Test-Path "$env:CONFIG_DIR\aws-config.json")) {
+            throw 'aws-config.json was not generated.'
+          }
+
+          $config = Get-Content `
+            "$env:CONFIG_DIR\aws-config.json" `
+            -Raw | ConvertFrom-Json
+
+          if ($config.account_id -ne $env:EXPECTED_ACCOUNT) {
+            throw 'Generated AWS configuration mismatch.'
+          }
+
+          Write-Host '[OK] Bootstrap completed.'

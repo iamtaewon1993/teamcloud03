@@ -1,0 +1,17 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+crash.log
+*.tfvars
+scripts/lambda_deployment.zip
+state-backups/
+dashboard-onprem.json
+__pycache__/
+
+*.pem
+*.key
+*.tfvars
+dashboard-onprem.json
+__pycache__/

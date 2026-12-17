@@ -1,0 +1,139 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hotel-web
+  labels:
+    app: hotel-web
+spec:
+  replicas: 4
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: hotel-web
+  template:
+    metadata:
+      labels:
+        app: hotel-web
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: hotel-web
+      initContainers:
+        - name: init-db
+          image: __DOCKER_IMAGE__
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: hotel-web-env
+          command:
+            - python
+            - -u
+            - -c
+            - |
+              import os, ssl, time, pymysql
+              ctx = ssl.create_default_context()
+              ctx.check_hostname = False
+              ctx.verify_mode = ssl.CERT_NONE
+              stmts = [
+                  """CREATE TABLE IF NOT EXISTS users (
+                      id INT AUTO_INCREMENT PRIMARY KEY,
+                      username VARCHAR(50) NOT NULL UNIQUE,
+                      password VARCHAR(255) NOT NULL,
+                      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                  )""",
+                  """CREATE TABLE IF NOT EXISTS rooms (
+                      id INT AUTO_INCREMENT PRIMARY KEY,
+                      room_type VARCHAR(50) NOT NULL UNIQUE,
+                      price INT NOT NULL,
+                      stock INT NOT NULL DEFAULT 0
+                  )""",
+                  """CREATE TABLE IF NOT EXISTS reservations (
+                      id INT AUTO_INCREMENT PRIMARY KEY,
+                      user_id INT NOT NULL,
+                      room_id INT NOT NULL,
+                      check_in DATE NOT NULL,
+                      check_out DATE NOT NULL,
+                      guests INT NOT NULL DEFAULT 2,
+                      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                      FOREIGN KEY (user_id) REFERENCES users(id),
+                      FOREIGN KEY (room_id) REFERENCES rooms(id)
+                  )""",
+                  """INSERT IGNORE INTO rooms (room_type, price, stock) VALUES
+                      ('Standard Room', 120000, 5),
+                      ('Deluxe Room', 180000, 3),
+                      ('Suite Room', 350000, 1)"""
+              ]
+              for attempt in range(1, 31):
+                  try:
+                      conn = pymysql.connect(
+                          host=os.environ["DB_HOST"],
+                          port=int(os.environ.get("DB_PORT", "3306")),
+                          user=os.environ["DB_USER"],
+                          password=os.environ["DB_PASSWORD"],
+                          database=os.environ["DB_NAME"],
+                          ssl=ctx,
+                          autocommit=True,
+                      )
+                      with conn.cursor() as cur:
+                          for sql in stmts:
+                              cur.execute(sql)
+                      conn.close()
+                      print("DB schema initialized successfully.")
+                      break
+                  except Exception as e:
+                      print(f"Attempt {attempt} failed: {e}")
+                      if attempt == 30:
+                          raise
+                      time.sleep(3)
+      containers:
+        - name: hotel-web
+          image: __DOCKER_IMAGE__
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - secretRef:
+                name: hotel-web-env
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 5000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hotel-web-service
+spec:
+  type: NodePort
+  selector:
+    app: hotel-web
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 5000
+      nodePort: 30080
